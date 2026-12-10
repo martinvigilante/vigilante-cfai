@@ -37,6 +37,9 @@ SEMILLAS = [
 FICHAS_FIJAS = [
 ]
 
+FALLOS_PARA_AVISAR = 3   # ejecuciones seguidas sin poder leer el sitio antes de avisar de la caída
+RESULTADOS = re.compile(r"\d+\s+formations?\s+trouv", re.I)   # «47 formations trouvées»: señal de que la lista cargó bien
+
 RESPONSABLE = re.compile(r"CFAI[\s-]+AQUITAINE", re.I)
 BEGLES = re.compile(r"b[eèé]gles", re.I)
 SAI = re.compile(r"sou(?:deur|dure)[\s-]+assembleur(?:[\s,-]+sou(?:deuse|dure)[\s-]+assembleuse)?[\s,-]+industriel|\bS\.?A\.?I\.?\b", re.I)
@@ -129,6 +132,7 @@ def main():
     ahora = datetime.datetime.now().strftime("%d/%m/%Y %H:%M")
     actual, donde = {}, {}   # tarjetas Bègles: huella -> nº máximo de veces / (texto, url)
     sesiones = {}            # clave -> (descripción, url, es_begles)
+    sanas, errores = 0, []   # búsquedas que cargaron bien / errores de carga
 
     with sync_playwright() as p:
         b = p.chromium.launch()
@@ -146,7 +150,10 @@ def main():
                 txt, enlaces = leer(pg, url)
             except Exception as e:
                 print("Error", url, e)
+                errores.append(f"{url[-60:]}: {str(e)[:80]}")
                 continue
+            if url in SEMILLAS and RESULTADOS.search(txt):
+                sanas += 1
 
             for clave, desc, bg in sesiones_cfai(txt):      # sesiones (si es una ficha)
                 if clave not in sesiones or (bg and not sesiones[clave][2]):
@@ -177,6 +184,21 @@ def main():
                 if href not in fichas and href not in pendientes and len(fichas) < MAX_FICHAS + len(FICHAS_FIJAS):
                     pendientes.append(href); fichas.add(href)
         b.close()
+
+    # ---- Salud del sitio: ninguna búsqueda cargó con resultados ----
+    salud = estado.get("salud", {"seguidos": 0, "avisado": False})
+    if sanas == 0:
+        salud["seguidos"] += 1
+        if salud["seguidos"] >= FALLOS_PARA_AVISAR and not salud["avisado"]:
+            detalle = "\n".join(f"- {e}" for e in errores[:3]) or "- las paginas cargan pero sin lista de resultados (sitio caido o cambiado)"
+            avisar("CFAI VIGILANTE: NO PUEDO LEER EL SITIO",
+                   f"{ahora}\nLlevo {salud['seguidos']} revisiones seguidas sin leer la lista de formaciones. "
+                   f"Mientras tanto NO estoy vigilando nada.\n\n{detalle}", "high")
+            salud["avisado"] = True
+    else:
+        if salud.get("avisado"):
+            avisar("CFAI VIGILANTE: sitio recuperado", f"{ahora}\nVuelvo a leer el sitio con normalidad.", "default")
+        salud = {"seguidos": 0, "avisado": False}
 
     # ---- Señal 1: sesiones en las fichas ----
     conocidas = prev_sesiones or {}
@@ -215,7 +237,7 @@ def main():
     conteos = dict(prev_tarjetas); conteos.update(actual)
     todas = dict(conocidas) if isinstance(conocidas, dict) else {c: 1 for c in conocidas}
     todas.update({c: 1 for c in sesiones})
-    STATE.write_text(json.dumps({"conteos": conteos, "sesiones": todas}))
+    STATE.write_text(json.dumps({"conteos": conteos, "sesiones": todas, "salud": salud}))
 
 
 if __name__ == "__main__":
